@@ -382,23 +382,72 @@ function certOne(id){const s=SS().find(x=>x.id===id);if(!s||!s.ev||stat(s)!=='ن
 const xd=v=>{if(v instanceof Date&&!isNaN(v))return new Date(v.getTime()-v.getTimezoneOffset()*60000+432e5).toISOString().slice(0,10);
   if(typeof v==='number'&&v>10000&&v<80000)return new Date(Math.round((v-25569)*864e5)).toISOString().slice(0,10);
   const s=String(v||'').trim(),m=s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);return m?`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`:/^\d{4}-\d{2}-\d{2}$/.test(s)?s:''};
-function impFile(f){if(!f)return;const rd=new FileReader();rd.onload=ev=>{try{const wb=XLSX.read(ev.target.result,{type:'array',cellDates:true}),rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''});
-  const seenN={},seenI={};st.imp=rows.map(r=>{const x={name:String(r['الاسم']||'').trim(),nid:dg(r['الرقم القومي']),birth:xd(r['تاريخ الميلاد']),teacher:String(r['المحفظ']||'').trim(),level:String(r['المستوى']||'').trim(),phone:String(r['رقم الهاتف']||'').trim(),gov:String(r['المحافظة']||'').trim(),center:String(r['المركز']||'').trim(),notes:String(r['ملاحظات']||'').trim(),gender:String(r['النوع']||'').trim()};
-    x.birth=x.birth||nb(x.nid);
-    x.gender=/أنث|انث|بنت/.test(x.gender)?'أنثى':/ذكر|ولد|بنين/.test(x.gender)?'ذكر':gen(x);const n=nn(x.name);
-    x.s=!x.name?'ناقص: الاسم':(x.nid&&(S.dupN(x.nid)||seenI[x.nid]))?'مكرر (رقم قومي)':'جديد';
-    x.w=x.s==='جديد'&&n&&(S.dupName(x.name)||seenN[n]);
-    if(x.s==='جديد'){if(n)seenN[n]=1;if(x.nid)seenI[x.nid]=1}return x});
-  const ok=st.imp.filter(x=>x.s==='جديد').length,wn=st.imp.filter(x=>x.w).length;
-  $('#ip').innerHTML=`<p>جديد: ${ok} — مكرر/ناقص: ${st.imp.length-ok}${wn?` — <span class="wr">${wn} باسم مشابه (هيتستوردوا، راجعهم)</span>`:''}</p><div class="tw"><table><tr><th>الاسم</th><th>الرقم القومي</th><th>المحفظ</th><th>المستوى</th><th>الحالة</th></tr>${st.imp.slice(0,100).map(x=>`<tr><td>${e(x.name)}</td><td>${e(x.nid)}</td><td>${e(x.teacher)}</td><td>${e(x.level)}</td><td class="${x.s!=='جديد'?'no':x.w?'wr':'ok'}">${x.s==='جديد'&&x.w?'جديد (اسم مشابه)':x.s}</td></tr>`).join('')}</table></div>${st.imp.length>100?'<p class="mu">معروض أول 100 صف فقط، والاستيراد يشمل الكل.</p>':''}<button class="p" style="margin-top:10px" onclick="impOk()">تأكيد استيراد ${ok} طالب</button>`}catch(x){tst('تعذر قراءة الملف، تأكد من صيغته',1)}};rd.readAsArrayBuffer(f)}
-async function impOk(){const rows=(st.imp||[]).filter(x=>x.s==='جديد').map(({s,w,...x})=>x);st.imp=null;if(!rows.length)return;
+/* مطابقة عناوين الأعمدة بدون حساسية للهمزات و ى/ي و ة/ه */
+const lat=v=>String(v??'').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+const hk=v=>nn(lat(v)).replace(/[^\u0621-\u064A0-9a-z]/gi,'');
+const HD={name:['الاسم','اسم الطالب','الاسم بالكامل','اسم الطالب رباعي','الاسم رباعي','الطالب'],nid:['الرقم القومي','رقم قومي','الرقم القومى للطالب'],birth:['تاريخ الميلاد','الميلاد'],teacher:['المحفظ','المحفظين','المحفظون','اسم المحفظ','الشيخ','اسم الشيخ','المحفظ/الشيخ'],level:['المستوى','مستوى الطالب','المستوى المتقدم له','مستوى الحفظ','المسابقة'],phone:['رقم الهاتف','الهاتف','التليفون','رقم التليفون','الموبايل','رقم الموبايل'],gov:['المحافظة'],center:['المركز'],notes:['ملاحظات'],gender:['النوع','الجنس']};
+const HM={};Object.entries(HD).forEach(([k,a])=>a.forEach(h=>HM[hk(h)]=k));
+const FL={teacher:'المحفظ',level:'المستوى',nid:'الرقم القومي',birth:'الميلاد',phone:'الهاتف',gov:'المحافظة',center:'المركز',notes:'ملاحظات',gender:'النوع',name:'الاسم'};
+const splitT=v=>String(v||'').split(/[،,؛;\/+|\n]|\s-\s/).map(z=>z.trim()).filter(Boolean);
+const fixLv=v=>{if(!v)return'';const k=hk(v),L=ST().levels;return L.find(l=>hk(l)===k)||L.find(l=>hk(String(l).split(':')[0])===k)||v};
+/* قراءة الملف: CSV بأي ترميز عربي + البحث عن صف العناوين في أي شيت */
+function readRows(buf,fname){
+  let wb;
+  if(/\.csv$/i.test(fname||'')){let t;try{t=new TextDecoder('utf-8',{fatal:true}).decode(buf)}catch(x){t=new TextDecoder('windows-1256').decode(buf)}wb=XLSX.read(t.replace(/^\uFEFF/,''),{type:'string',raw:true})}
+  else wb=XLSX.read(buf,{type:'array',cellDates:true});
+  for(const sn of wb.SheetNames){
+    const g=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,defval:'',blankrows:false});
+    const i=g.slice(0,15).findIndex(r=>r.some(c=>HM[hk(c)]==='name'));
+    if(i<0)continue;
+    const keys=g[i].map(c=>HM[hk(c)]);
+    return g.slice(i+1).filter(r=>r.some(c=>String(c).trim())).map(r=>{const o={};keys.forEach((k,j)=>{if(k&&!o[k])o[k]=r[j]});return o});
+  }
+  return null;
+}
+/* يحدد لكل صف: جديد / تحديث / بدون تغيير / يتراجع. الخانة الفاضية لا تمسح بيانات موجودة */
+function plan(rows){
+  const seen=new Set(),all=SS();
+  return rows.map(r=>{
+    const t=k=>String(r[k]??'').trim();
+    const x={name:t('name'),nid:dg(lat(r.nid)),birth:xd(r.birth),teacher:t('teacher'),level:fixLv(t('level')),phone:t('phone'),gov:t('gov'),center:t('center'),notes:t('notes'),gender:t('gender')};
+    x.gender=/أنث|انث|بنت/.test(x.gender)?'أنثى':/ذكر|ولد|بنين/.test(x.gender)?'ذكر':'';
+    const out=(st_,extra)=>({x,s:st_,...extra});
+    if(!x.name)return out('خطأ: الاسم ناقص');
+    const n=nn(x.name),key=x.nid||n;
+    if(seen.has(key))return out('مكرر داخل الملف');
+    seen.add(key);
+    let m=x.nid?all.filter(s=>dg(s.nid)===x.nid):[];
+    if(!m.length)m=all.filter(s=>nn(s.name)===n&&(!x.nid||!dg(s.nid)));
+    if(m.length>1)return out('راجع: أكثر من طالب مطابق');
+    if(!m.length){x.birth=x.birth||nb(x.nid);x.gender=x.gender||gen(x);return out('جديد')}
+    const o=m[0],ch={};
+    ['nid','birth','phone','gov','center','notes','gender','level'].forEach(k=>{if(x[k]&&x[k]!==String(o[k]||''))ch[k]=x[k]});
+    if(x.nid){if(!ch.birth&&!o.birth&&nb(x.nid))ch.birth=nb(x.nid);if(!ch.gender&&!o.gender&&gen(x))ch.gender=gen(x)}
+    const tch=splitT(x.teacher);
+    if(tch.length&&tch.map(nn).sort().join('|')!==tnl(o).map(nn).sort().join('|'))ch.teacher=x.teacher;
+    return Object.keys(ch).length?out('تحديث',{id:o.id,ch}):out('بدون تغيير');
+  });
+}
+function impFile(f){if(!f)return;const rd=new FileReader();rd.onload=ev=>{try{
+  const rows=readRows(ev.target.result,f.name);
+  if(!rows||!rows.length){st.imp=null;$('#ip').innerHTML='<p class="no">'+(rows?'لا توجد بيانات تحت صف العناوين.':'لم أجد عمود «الاسم» في الملف. تأكد من صف العناوين.')+'</p>';return}
+  st.imp=plan(rows);
+  const c=v=>st.imp.filter(p=>p.s===v).length,nw=c('جديد'),up=c('تحديث');
+  const miss=['teacher','level'].filter(k=>!rows.some(r=>k in r)).map(k=>FL[k]);
+  const nl=[...new Set(st.imp.filter(p=>p.s==='جديد'||(p.ch&&p.ch.level)).map(p=>p.x.level).filter(l=>l&&!ST().levels.includes(l)))];
+  $('#ip').innerHTML=`<p>جديد: ${nw} — تحديث: ${up} — بدون تغيير: ${c('بدون تغيير')} — متجاهل: ${st.imp.length-nw-up-c('بدون تغيير')}</p>${miss.length?`<p class="wr">أعمدة غير موجودة في الملف: ${miss.join('، ')}</p>`:''}${nl.length?`<p class="wr">مستويات جديدة هتتضاف (راجعها): ${nl.map(e).join('، ')}</p>`:''}<div class="tw"><table><tr><th>الاسم</th><th>الرقم القومي</th><th>المحفظ</th><th>المستوى</th><th>الحالة</th></tr>${st.imp.slice(0,100).map(p=>`<tr><td>${e(p.x.name)}</td><td>${e(p.x.nid)}</td><td>${e(p.x.teacher)}</td><td>${e(p.x.level)}</td><td class="${p.s==='جديد'||p.s==='تحديث'?'ok':p.s==='بدون تغيير'?'mu':'no'}">${p.s}${p.ch?': '+Object.keys(p.ch).map(k=>FL[k]).join('، '):''}</td></tr>`).join('')}</table></div>${st.imp.length>100?'<p class="mu">معروض أول 100 صف فقط، والاستيراد يشمل الكل.</p>':''}${nw+up?`<button class="p" style="margin-top:10px" onclick="impOk()">تأكيد: إضافة ${nw} وتحديث ${up}</button>`:''}`
+}catch(x){console.error(x);tst('تعذر قراءة الملف، تأكد من صيغته',1)}};rd.readAsArrayBuffer(f)}
+async function impOk(){const P=st.imp||[];st.imp=null;
+  const add=P.filter(p=>p.s==='جديد'),up=P.filter(p=>p.s==='تحديث');if(!add.length&&!up.length)return;
   const nt=[];
-  rows.forEach(x=>{const ids=[],nm=[];x.teacher.split(/[،,؛;\/+|\n]/).map(z=>z.trim()).filter(Boolean).forEach(n=>{let t=TS().find(t=>nn(t.name)===nn(n))||nt.find(t=>nn(t.name)===nn(n));if(!t){t={id:uid('T'),name:n,phone:'',status:'نشط',notes:''};nt.push(t)}if(!ids.includes(t.id)){ids.push(t.id);nm.push(t.name)}});
-    if(ids.length){x.teacherIds=ids;x.teacherId=ids[0];x.teacher=nm.join('، ')}
-    if(x.level&&!ST().levels.includes(x.level))ST().levels.push(x.level)});
-  const c0=await DB.codes(rows.length),now=new Date().toISOString();
-  const n=rows.map((x,i)=>({...x,id:uid('S'),code:DB.fmt(c0+i),reg:now,status:'مسجل'}));
-  if(nt.length)DB.set('teachers',[...TS(),...nt]);DB.save();DB.set('students',[...n,...SS()]);tst(`تم استيراد ${n.length} طالب`);go('students')}
+  const link=(o,v)=>{const ids=[],nm=[];splitT(v).forEach(n=>{let t=TS().find(t=>nn(t.name)===nn(n))||nt.find(t=>nn(t.name)===nn(n));if(!t){t={id:uid('T'),name:n,phone:'',status:'نشط',notes:''};nt.push(t)}if(!ids.includes(t.id)){ids.push(t.id);nm.push(t.name)}});
+    if(ids.length){o.teacherIds=ids;o.teacherId=ids[0];o.teacher=nm.join('، ')}return o};
+  const addLv=l=>{if(l&&!ST().levels.includes(l))ST().levels.push(l)};
+  const c0=add.length?await DB.codes(add.length):0,now=new Date().toISOString();
+  const n=add.map(({x},i)=>{addLv(x.level);return link({...x,id:uid('S'),code:DB.fmt(c0+i),reg:now,status:'مسجل'},x.teacher)});
+  const U=new Map(up.map(p=>[p.id,p.ch]));
+  const merged=SS().map(s=>{const ch=U.get(s.id);if(!ch)return s;addLv(ch.level);const o={...s,...ch};return ch.teacher?link(o,ch.teacher):o});
+  if(nt.length)DB.set('teachers',[...TS(),...nt]);DB.save();DB.set('students',[...n,...merged]);tst(`تمت إضافة ${n.length} وتحديث ${up.length}`);go('students')}
 function saveSet(){const s=ST();['name','org','mosque','sup1','sup2','exec'].forEach(k=>s[k]=$('#s_'+k).value);['year','pass','minAge','maxAge','wh','wt','wp'].forEach(k=>s[k]=+$('#s_'+k).value||0);
   if(s.pass<0||s.pass>100)return tst('يرجى إدخال نسبة صحيحة بين 0 و100',1);
   if(s.wh+s.wt+s.wp!==100)return tst('مجموع أوزان المعايير لازم يساوي 100',1);
@@ -428,4 +477,3 @@ async function enter(c){$('#mn').innerHTML='<p class="mu">جاري تحميل ا
   catch(x){$('#mn').innerHTML='<div class="card no">تعذر الاتصال بقاعدة البيانات. تأكد من الإنترنت ومن قواعد Realtime Database.</div>'}}
 enter(COMPS[0]);
 </script></body></html>
- 
